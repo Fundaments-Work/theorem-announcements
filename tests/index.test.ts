@@ -192,12 +192,12 @@ describe("Announcements Worker", () => {
 
     it("serves the newer published seed when stored data is stale", async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-11-06T00:00:00Z"));
+      vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
       try {
         const env = createMockEnv(JSON.stringify({ announcements: [], updatedAt: "2026-10-11T03:33:00Z" }));
         const res = await worker.fetch(new Request("https://announcements.fundaments.work/api/announcements"), env);
         const body = await res.json() as { announcements: { id: string }[] };
-        expect(body.announcements.some(a => a.id === "theorem-1-6-1-rebuilt-2026-11-05")).toBe(true);
+        expect(body.announcements.some(a => a.id === "theorem-1-6-2-prerelease-2026-11-30")).toBe(true);
       } finally {
         vi.useRealTimers();
       }
@@ -212,17 +212,17 @@ describe("Announcements Worker", () => {
     });
 
     it("does not resurrect removed announcements when KV contains a deliberate removal newer than the deployed seed", async () => {
-      // The bundled seed contains the active theorem-1-6-1 announcement (updatedAt: 2026-11-05T14:48:00Z)
+      // The bundled seed contains the active theorem-1-6-2 announcement (updatedAt: 2026-11-30T13:18:00Z)
       // When an announcement is deliberately removed, KV is updated with an empty feed and a newer timestamp.
       const deliberateRemovalInKv = {
         announcements: [],
-        updatedAt: "2026-11-05T15:00:00Z",
+        updatedAt: "2026-11-30T14:00:00Z",
       };
       const env = createMockEnv(JSON.stringify(deliberateRemovalInKv));
       const res = await worker.fetch(new Request("https://announcements.fundaments.work/api/announcements"), env);
       const body = await res.json() as { announcements: unknown[]; updatedAt: string };
       expect(body.announcements).toEqual([]);
-      expect(body.updatedAt).toBe("2026-11-05T15:00:00Z");
+      expect(body.updatedAt).toBe("2026-11-30T14:00:00Z");
     });
 
     it("handles OPTIONS preflight with CORS headers", async () => {
