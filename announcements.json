@@ -1,15 +1,15 @@
 {
   "announcements": [
     {
-      "id": "theorem-1-6-3-prerelease-2026-12-23",
+      "id": "theorem-1-6-4-prerelease-2026-12-24",
       "severity": "info",
-      "title": "Theorem 1.6.3 (Pre-release) is available",
-      "body": "Theorem 1.6.3 is out with on-device RSS signal ranking & deduplication, OGG/OPUS/FLAC & folder audiobooks, Android background playback with Media3 controls, end-to-end encrypted Cloud Sync, and Web Reader improvements.",
-      "link": "https://github.com/Fundaments-Work/Theorem/releases/tag/v1.6.3",
-      "linkLabel": "Download 1.6.3",
-      "publishedAt": "2026-12-23T11:46:00Z",
-      "expiresAt": "2027-01-23T11:46:00Z"
+      "title": "Theorem 1.6.4 (Pre-release) is available",
+      "body": "Theorem 1.6.4 is out with audiobook resume and a player matching immersion reading, chapter-to-text sync, live Library and catalog search refreshes, accurate streaks and shelf counts, and better mobile Cloud Sync and Settings layouts.",
+      "link": "https://github.com/Fundaments-Work/Theorem/releases/tag/v1.6.4",
+      "linkLabel": "Download 1.6.4",
+      "publishedAt": "2026-12-24T10:49:34Z",
+      "expiresAt": "2027-01-24T10:49:34Z"
     }
   ],
-  "updatedAt": "2026-12-23T11:46:00Z"
+  "updatedAt": "2026-12-24T10:49:34Z"
 }
