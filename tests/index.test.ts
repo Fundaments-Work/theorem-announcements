@@ -7,6 +7,7 @@ import worker, {
   computeEtag,
 } from "../src/index";
 import { Announcement, Env } from "../src/types";
+import seedData from "../announcements.json";
 
 describe("Announcements Worker", () => {
   describe("isSafeHttpUrl", () => {
@@ -192,12 +193,12 @@ describe("Announcements Worker", () => {
 
     it("serves the newer published seed when stored data is stale", async () => {
       vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-12-25T00:00:00Z"));
+      vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
       try {
         const env = createMockEnv(JSON.stringify({ announcements: [], updatedAt: "2026-10-11T03:33:00Z" }));
         const res = await worker.fetch(new Request("https://announcements.fundaments.work/api/announcements"), env);
         const body = await res.json() as { announcements: { id: string }[] };
-        expect(body.announcements.some(a => a.id === "theorem-1-6-4-prerelease-2026-12-24")).toBe(true);
+        expect(body.announcements.some(a => a.id === "theorem-1-6-5-prerelease-2026-12-26")).toBe(true);
       } finally {
         vi.useRealTimers();
       }
@@ -212,17 +213,17 @@ describe("Announcements Worker", () => {
     });
 
     it("does not resurrect removed announcements when KV contains a deliberate removal newer than the deployed seed", async () => {
-      // The bundled seed contains the active theorem-1-6-4 announcement (updatedAt: 2026-12-24T10:49:34Z)
+      // The bundled seed contains the active theorem-1-6-5 announcement (updatedAt: 2026-12-26T03:00:00Z)
       // When an announcement is deliberately removed, KV is updated with an empty feed and a newer timestamp.
       const deliberateRemovalInKv = {
         announcements: [],
-        updatedAt: "2026-12-24T12:00:00Z",
+        updatedAt: "2026-12-26T12:00:00Z",
       };
       const env = createMockEnv(JSON.stringify(deliberateRemovalInKv));
       const res = await worker.fetch(new Request("https://announcements.fundaments.work/api/announcements"), env);
       const body = await res.json() as { announcements: unknown[]; updatedAt: string };
       expect(body.announcements).toEqual([]);
-      expect(body.updatedAt).toBe("2026-12-24T12:00:00Z");
+      expect(body.updatedAt).toBe("2026-12-26T12:00:00Z");
     });
 
     it("handles OPTIONS preflight with CORS headers", async () => {
@@ -352,6 +353,54 @@ describe("Announcements Worker", () => {
       const req = new Request("https://announcements.fundaments.work/unknown-route");
       const res = await worker.fetch(req, {} as Env);
       expect(res.status).toBe(404);
+    });
+
+    it("seed announcements.json validates cleanly and includes 1.6.5 prerelease", () => {
+      const res = validatePayload(seedData);
+      expect(res.valid).toBe(true);
+      expect(res.announcements?.some((a) => a.id.includes("1-6-5"))).toBe(true);
+    });
+
+    it("handles weak/multi ETags, fails closed on NaN dates, and 503s if KV missing", async () => {
+      expect(
+        filterActiveAnnouncements([
+          {
+            id: "bad-date",
+            severity: "info",
+            title: "Bad",
+            body: "Bad",
+            publishedAt: "not-a-date",
+            expiresAt: null,
+          },
+        ]),
+      ).toHaveLength(0);
+
+      const env = createMockEnv();
+      const res1 = await worker.fetch(
+        new Request("https://announcements.fundaments.work/api/announcements"),
+        env,
+      );
+      const etag = res1.headers.get("ETag")!;
+      const weakMatch = await worker.fetch(
+        new Request("https://announcements.fundaments.work/api/announcements", {
+          headers: { "If-None-Match": `"other", W/${etag}` },
+        }),
+        env,
+      );
+      expect(weakMatch.status).toBe(304);
+
+      const noKvRes = await worker.fetch(
+        new Request("https://announcements.fundaments.work/api/announcements", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer secret-pass",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ announcements: [] }),
+        }),
+        { ADMIN_TOKEN: "secret-pass" } as Env,
+      );
+      expect(noKvRes.status).toBe(503);
     });
   });
 });

@@ -18,14 +18,15 @@ export function isSafeHttpUrl(raw: string): boolean {
 
 export async function timingSafeEqualString(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
-  const aBuf = enc.encode(a);
-  const bBuf = enc.encode(b);
-  if (aBuf.byteLength !== bBuf.byteLength) {
-    return false;
-  }
+  const [aHash, bHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const aBytes = new Uint8Array(aHash);
+  const bBytes = new Uint8Array(bHash);
   let diff = 0;
-  for (let i = 0; i < aBuf.byteLength; i++) {
-    diff |= aBuf[i] ^ bBuf[i];
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
   }
   return diff === 0;
 }
@@ -46,15 +47,37 @@ export interface ValidationResult {
   announcements?: Announcement[];
 }
 
+const MAX_POST_BODY_BYTES = 64 * 1024;
+const MAX_ANNOUNCEMENTS = 50;
+const ALLOWED_ROOT_KEYS = new Set(["announcements", "updatedAt"]);
+const ALLOWED_ITEM_KEYS = new Set([
+  "id",
+  "severity",
+  "title",
+  "body",
+  "link",
+  "linkLabel",
+  "publishedAt",
+  "expiresAt",
+]);
+
 export function validatePayload(data: unknown): ValidationResult {
   const errors: string[] = [];
-  if (!data || typeof data !== "object") {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
     return { valid: false, errors: ["Payload must be a JSON object"] };
   }
 
   const payload = data as Record<string, unknown>;
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_ROOT_KEYS.has(key)) {
+      errors.push(`Unknown top-level field '${key}'`);
+    }
+  }
   if (!Array.isArray(payload.announcements)) {
     return { valid: false, errors: ["Field 'announcements' must be an array"] };
+  }
+  if (payload.announcements.length > MAX_ANNOUNCEMENTS) {
+    return { valid: false, errors: [`Too many announcements (max ${MAX_ANNOUNCEMENTS})`] };
   }
 
   const seenIds = new Set<string>();
@@ -64,12 +87,17 @@ export function validatePayload(data: unknown): ValidationResult {
     const item = payload.announcements[i];
     const prefix = `Announcement[${i}]`;
 
-    if (!item || typeof item !== "object") {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       errors.push(`${prefix}: must be an object`);
       continue;
     }
 
     const rec = item as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      if (key !== "links" && !ALLOWED_ITEM_KEYS.has(key)) {
+        errors.push(`${prefix}: unknown field '${key}'`);
+      }
+    }
 
     // id
     if (typeof rec.id !== "string" || rec.id.trim().length === 0) {
@@ -153,16 +181,16 @@ export function filterActiveAnnouncements(
   nowMs = Date.now()
 ): Announcement[] {
   return announcements.filter((item) => {
-    // Schedule check: publishedAt must be in the past or present
+    // Schedule check: publishedAt must be valid and in the past or present
     const publishedMs = Date.parse(item.publishedAt);
-    if (!isNaN(publishedMs) && publishedMs > nowMs) {
+    if (isNaN(publishedMs) || publishedMs > nowMs) {
       return false;
     }
 
-    // Expiration check: expiresAt must not be in the past
+    // Expiration check: expiresAt, if present, must be valid and in the future
     if (item.expiresAt) {
       const expiresMs = Date.parse(item.expiresAt);
-      if (!isNaN(expiresMs) && expiresMs <= nowMs) {
+      if (isNaN(expiresMs) || expiresMs <= nowMs) {
         return false;
       }
     }
@@ -222,6 +250,33 @@ export default {
   },
 };
 
+function matchesIfNoneMatch(headerValue: string | null, etag: string): boolean {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === "*") return true;
+  return trimmed
+    .split(",")
+    .map((part) => part.trim().replace(/^W\//i, ""))
+    .some((tag) => tag === etag);
+}
+
+function clampCacheMaxAge(announcements: Announcement[], nowMs: number): number {
+  let maxSeconds = 300;
+  for (const item of announcements) {
+    const pubMs = Date.parse(item.publishedAt);
+    if (!isNaN(pubMs) && pubMs > nowMs) {
+      maxSeconds = Math.min(maxSeconds, Math.max(0, Math.floor((pubMs - nowMs) / 1000)));
+    }
+    if (item.expiresAt) {
+      const expMs = Date.parse(item.expiresAt);
+      if (!isNaN(expMs) && expMs > nowMs) {
+        maxSeconds = Math.min(maxSeconds, Math.max(0, Math.floor((expMs - nowMs) / 1000)));
+      }
+    }
+  }
+  return maxSeconds;
+}
+
 async function handleGet(request: Request, env: Env): Promise<Response> {
   let payload: AnnouncementsPayload | null = null;
 
@@ -249,24 +304,25 @@ async function handleGet(request: Request, env: Env): Promise<Response> {
   if (!payload) payload = seed;
 
   // 3. Filter expired and future scheduled entries
-  const active = filterActiveAnnouncements(payload.announcements, Date.now());
+  const nowMs = Date.now();
+  const active = filterActiveAnnouncements(payload.announcements, nowMs);
   const responseData = {
     announcements: active,
-    updatedAt: payload.updatedAt || new Date().toISOString(),
+    updatedAt: payload.updatedAt || new Date(nowMs).toISOString(),
   };
 
   const bodyJson = JSON.stringify(responseData);
   const etag = await computeEtag(bodyJson);
+  const cacheControl = `public, max-age=${clampCacheMaxAge(payload.announcements, nowMs)}`;
 
   // ETag conditional check
-  const ifNoneMatch = request.headers.get("If-None-Match");
-  if (ifNoneMatch && ifNoneMatch === etag) {
+  if (matchesIfNoneMatch(request.headers.get("If-None-Match"), etag)) {
     return new Response(null, {
       status: 304,
       headers: {
         ...CORS_HEADERS,
         ETag: etag,
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": cacheControl,
       },
     });
   }
@@ -276,7 +332,7 @@ async function handleGet(request: Request, env: Env): Promise<Response> {
     headers: {
       ...CORS_HEADERS,
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": cacheControl,
       ETag: etag,
     },
   });
@@ -300,10 +356,42 @@ async function handlePost(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  if (!env.ANNOUNCEMENTS_KV) {
+    return new Response(JSON.stringify({ error: "Announcements storage unavailable" }), {
+      status: 503,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    });
+  }
+
+  const cl = Number(request.headers.get("Content-Length") || "0");
+  if (Number.isFinite(cl) && cl > MAX_POST_BODY_BYTES) {
+    return new Response(JSON.stringify({ error: "Payload too large" }), {
+      status: 413,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    });
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    });
+  }
+
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_POST_BODY_BYTES) {
+    return new Response(JSON.stringify({ error: "Payload too large" }), {
+      status: 413,
+      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    });
+  }
+
   // Parse JSON body
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
       status: 400,
@@ -333,9 +421,7 @@ async function handlePost(request: Request, env: Env): Promise<Response> {
   };
 
   // Write to KV
-  if (env.ANNOUNCEMENTS_KV) {
-    await env.ANNOUNCEMENTS_KV.put("announcements", JSON.stringify(payloadToStore));
-  }
+  await env.ANNOUNCEMENTS_KV.put("announcements", JSON.stringify(payloadToStore));
 
   return new Response(
     JSON.stringify({
